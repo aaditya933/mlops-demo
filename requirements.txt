@@ -1,0 +1,12 @@
+# Pinned to the versions this demo was tested with.
+mlflow==3.18.1
+scikit-learn==1.9.1
+pandas==3.0.5
+numpy==2.5.3
+evidently==0.7.23
+fastapi==0.168.1
+uvicorn==0.54.0
+joblib==1.6.0
+pytest==9.1.1
+httpx==0.29.0
+dvc==3.67.1

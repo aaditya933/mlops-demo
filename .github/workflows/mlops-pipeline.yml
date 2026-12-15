@@ -1,0 +1,110 @@
+# The whole MLOps loop, fully automated: train -> quality gate -> test -> deploy.
+#
+#   push to main       -> CI/CD: validate data, train, gate, test, deploy if better
+#   every Sunday       -> CT (continuous training): the same pipeline on a schedule
+#   "Run workflow"     -> run it by hand from the Actions tab, with your own settings
+#
+# Deployment is GitOps style: the approved model is pushed to the `production`
+# branch, and Render redeploys automatically whenever that branch changes.
+name: mlops-pipeline
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * 0"   # every Sunday 03:00 UTC = continuous training
+  workflow_dispatch:
+    inputs:
+      n_estimators:
+        description: "Number of trees for the candidate model"
+        default: "200"
+      max_depth:
+        description: "Max depth of each tree (try 1 to see the quality gate block a weak model)"
+        default: "8"
+
+permissions:
+  contents: write          # needed to push the approved model to the production branch
+
+jobs:
+  train-and-gate:
+    runs-on: ubuntu-latest
+    outputs:
+      promote: ${{ steps.gate.outputs.promote }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: "1. Get the data"
+        run: python make_data.py   # in a real project: dvc pull
+
+      - name: "1b. Validate the data (bad data stops the pipeline here)"
+        run: pytest -q tests/test_data.py
+
+      - name: "2. Train candidate models (every run tracked in MLflow)"
+        run: |
+          python train.py --n-estimators 50 --max-depth 3
+          python train.py --n-estimators ${{ inputs.n_estimators || '200' }} --max-depth ${{ inputs.max_depth || '8' }}
+
+      - name: "Fetch info about the model that is live right now"
+        run: |
+          git fetch origin production 2>/dev/null \
+            && git show origin/production:model_info.json > production_model_info.json \
+            && cat production_model_info.json \
+            || echo "Nothing deployed yet"
+
+      - name: "3. Quality gate: is the new model good enough, and better than production?"
+        id: gate
+        run: python evaluate.py
+
+      - name: "4a. Test the API with the new model"
+        if: steps.gate.outputs.promote == 'true'
+        run: pytest -q tests/test_api.py
+
+      - name: "5. Drift check: does today's data still look like the training data?"
+        run: python drift_check.py
+
+      - name: Save the model and reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlops-outputs
+          path: |
+            reports/
+            serve/model.joblib
+            serve/model_info.json
+          if-no-files-found: ignore
+
+  deploy:
+    needs: train-and-gate
+    if: needs.train-and-gate.outputs.promote == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mlops-outputs
+          path: outputs
+
+      - name: "4b. Check the container builds"
+        run: |
+          cp outputs/serve/model.joblib outputs/serve/model_info.json serve/
+          cp outputs/reports/drift_report.html serve/
+          docker build -t late-delivery-api:${{ github.sha }} serve
+
+      - name: "6. Deploy: push the approved model to the production branch (Render redeploys)"
+        run: |
+          cd serve
+          git init -q -b production
+          git config user.name  "mlops-pipeline"
+          git config user.email "mlops-pipeline@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Deploy model v$(python -c 'import json;print(json.load(open("model_info.json"))["model_version"])') from ${GITHUB_SHA::7}"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" production
+          echo "Deployed. Render will now rebuild and go live in about 2-3 minutes."

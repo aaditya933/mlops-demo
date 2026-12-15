@@ -1,0 +1,12 @@
+__pycache__/
+.venv/
+venv/
+mlflow.db
+mlruns/
+mlartifacts/
+reports/
+serve/model.joblib
+.pytest_cache/
+# data/*.csv files are tracked by DVC, not Git (dvc add writes its own .gitignore in data/)
+production_model_info.json
+serve/model_info.json

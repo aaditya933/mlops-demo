@@ -1,0 +1,6 @@
+# Only what the API needs. scikit-learn must match the version used for training.
+fastapi==0.168.1
+uvicorn==0.54.0
+scikit-learn==1.9.1
+pandas==3.0.5
+joblib==1.6.0
